@@ -50,9 +50,11 @@ function doPost(e) {
   var body = JSON.parse(e.postData.contents);
   (body.events || []).forEach(function (ev) {
     try {
+      logRow('受信', ev.type + ' / ' + (ev.message ? ev.message.type : '-') + ' / ' + (ev.source ? ev.source.type : '-'));
       handleEvent(ev);
     } catch (err) {
       console.error(err && err.stack || err);
+      logRow('エラー', err && err.stack || err);
       try { send(ev, '⚠ 読み取り中にエラーが起きました。もう一度写真を送ってください。'); } catch (_) {}
     }
   });
@@ -89,11 +91,13 @@ function handleEvent(ev) {
   var data = readMemberList(image);
 
   if (!data.is_member_list || !data.rows || data.rows.length === 0) {
+    logRow('対象外', JSON.stringify(data));
     // グループでは関係ない写真に反応しない
     if (!inGroup) reply(ev.replyToken, 'MEMBER LIST を読み取れませんでした。表全体が写るように撮り直してください。');
     return;
   }
 
+  logRow('読み取り', JSON.stringify(data));
   var text = formatReport(data);
   var target = prop().getProperty('TARGET_GROUP_ID');
 
@@ -190,8 +194,11 @@ function readMemberList(blob) {
 
 function fetchLineImage(messageId) {
   var res = UrlFetchApp.fetch('https://api-data.line.me/v2/bot/message/' + messageId + '/content', {
-    headers: { Authorization: 'Bearer ' + prop().getProperty('LINE_TOKEN') }
+    headers: { Authorization: 'Bearer ' + prop().getProperty('LINE_TOKEN') }, muteHttpExceptions: true
   });
+  if (res.getResponseCode() !== 200) {
+    throw new Error('LINE から写真を取得できません: ' + res.getResponseCode() + ' ' + res.getContentText().slice(0, 200));
+  }
   return res.getBlob();
 }
 
@@ -204,6 +211,7 @@ function send(ev, text) {
 
 function reply(replyToken, text) {
   var res = lineApi('reply', { replyToken: replyToken, messages: [{ type: 'text', text: text }] });
+  if (res.getResponseCode() !== 200) logRow('返信失敗', res.getResponseCode() + ' ' + res.getContentText().slice(0, 300));
   return res.getResponseCode() === 200;
 }
 
@@ -224,12 +232,44 @@ function prop() {
   return PropertiesService.getScriptProperties();
 }
 
-// ---------- 動作確認用 ----------
+// ---------- 記録・動作確認用 ----------
 
-// エディタで実行すると、Gemini の API キーが正しく設定されているか確認できます。
-function テスト_設定確認() {
+// 処理の記録をスプレッドシート「女性成績報告LINE_ログ」に残します(初回に自動作成)。
+function logRow(kind, msg) {
+  try {
+    var p = prop();
+    var id = p.getProperty('LOG_SHEET_ID');
+    var ss = id ? SpreadsheetApp.openById(id) : null;
+    if (!ss) {
+      ss = SpreadsheetApp.create('女性成績報告LINE_ログ');
+      p.setProperty('LOG_SHEET_ID', ss.getId());
+    }
+    ss.getSheets()[0].appendRow([new Date(), kind, String(msg).slice(0, 4000)]);
+  } catch (e) {
+    console.error('ログ書き込み失敗: ' + e);
+  }
+}
+
+// エディタで「診断」を選んで実行してください。設定とLINE・Geminiへの接続を確認します。
+function 診断() {
   var p = prop();
-  console.log('LINE_TOKEN: ' + (p.getProperty('LINE_TOKEN') ? '設定済み' : '★未設定'));
-  console.log('GEMINI_API_KEY: ' + (p.getProperty('GEMINI_API_KEY') ? '設定済み' : '★未設定'));
-  console.log('TARGET_GROUP_ID: ' + (p.getProperty('TARGET_GROUP_ID') || '(未登録・任意)'));
+  var out = [];
+  out.push('登録されているプロパティ名: ' + Object.keys(p.getProperties()).join(', '));
+  out.push('LINE_TOKEN: ' + (p.getProperty('LINE_TOKEN') ? '設定済み' : '★未設定'));
+  out.push('GEMINI_API_KEY: ' + (p.getProperty('GEMINI_API_KEY') ? '設定済み' : '★未設定'));
+
+  var line = UrlFetchApp.fetch('https://api.line.me/v2/bot/info', {
+    headers: { Authorization: 'Bearer ' + p.getProperty('LINE_TOKEN') }, muteHttpExceptions: true });
+  out.push('LINE接続: ' + line.getResponseCode() + ' ' + line.getContentText().slice(0, 150));
+
+  GEMINI_MODELS.forEach(function (m) {
+    var r = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + m + ':generateContent', {
+      method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': p.getProperty('GEMINI_API_KEY') },
+      payload: JSON.stringify({ contents: [{ parts: [{ text: 'OKとだけ返して' }] }] }), muteHttpExceptions: true });
+    out.push('Gemini ' + m + ': ' + r.getResponseCode() + (r.getResponseCode() === 200 ? '' : ' ' + r.getContentText().slice(0, 150)));
+  });
+
+  var msg = out.join('\n');
+  console.log(msg);
+  logRow('診断', msg);
 }
