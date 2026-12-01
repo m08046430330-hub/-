@@ -12,7 +12,7 @@
 // ===== 設定 =====
 // 混雑で失敗したときは次のモデルを順に試します
 const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
-const SHOW_STAFF = false;   // true にすると「係」も文章に入れます
+const SHOW_STAFF = true;    // false にすると「係」を文章から外します
 const SHOW_TOTAL = true;    // true にすると最後に合計を入れます
 
 // ===== LINE から呼ばれる入口 =====
