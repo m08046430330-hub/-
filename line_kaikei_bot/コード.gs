@@ -2,7 +2,7 @@
  * 会計写真 → LINE用文章 変換ボット（Google Apps Script）
  *
  * LINE公式アカウントに「会計表示（伝票一覧）」画面の写真を送ると、
- * お客様名・大計・小計をまとめた文章を返信します。
+ * 店用の報告（全伝票）と、女性ごとの報告（係1ごと）に分けて返信します。
  *
  * スクリプト プロパティに次の2つを設定してください（設定手順は README を参照）:
  *   LINE_CHANNEL_ACCESS_TOKEN  … LINE Developers のチャネルアクセストークン（長期）
@@ -12,8 +12,8 @@
 // ===== 設定 =====
 // 混雑で失敗したときは次のモデルを順に試します
 const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
-const SHOW_STAFF = true;    // false にすると「係」を文章から外します
-const SHOW_TOTAL = true;    // true にすると最後に合計を入れます
+const STORE_STAFF = ['店', ''];  // 係がこの値の伝票は女性別の報告を作らず、店用の報告にだけ載せます
+const SEND_STAFF_REPORTS = true; // false にすると店用の報告だけ返します
 
 // ===== LINE から呼ばれる入口 =====
 function doPost(e) {
@@ -23,7 +23,7 @@ function doPost(e) {
       handleEvent(ev);
     } catch (err) {
       console.error(err);
-      safeReply(ev, '読み取りに失敗しました。もう一度写真を送ってください。\n（' + String(err.message || err).slice(0, 100) + '）');
+      safeReply(ev, ['読み取りに失敗しました。もう一度写真を送ってください。\n（' + String(err.message || err).slice(0, 100) + '）']);
     }
   });
   return ContentService.createTextOutput('OK');
@@ -34,9 +34,9 @@ function handleEvent(ev) {
   if (ev.message.type === 'image') {
     const image = getLineImage(ev.message.id);
     const data = readSlipsWithGemini(image);
-    safeReply(ev, buildText(data));
+    safeReply(ev, buildMessages(data));
   } else if (ev.message.type === 'text') {
-    safeReply(ev, '会計表示画面の写真を送ってください。\nお客様名・大計・小計の文章に変換して返信します。');
+    safeReply(ev, ['会計表示画面の写真を送ってください。\n店用の報告と、女性ごとの報告に分けて返信します。']);
   }
 }
 
@@ -56,25 +56,27 @@ function getLineImage(messageId) {
   return res.getBlob();
 }
 
-function safeReply(ev, text) {
-  const messages = [{ type: 'text', text: text.slice(0, 5000) }];
-  const res = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/reply', {
+function lineApi(path, payload) {
+  return UrlFetchApp.fetch('https://api.line.me/v2/bot/message/' + path, {
     method: 'post',
     contentType: 'application/json',
     headers: { Authorization: 'Bearer ' + prop('LINE_CHANNEL_ACCESS_TOKEN') },
-    payload: JSON.stringify({ replyToken: ev.replyToken, messages: messages }),
+    payload: JSON.stringify(payload),
     muteHttpExceptions: true,
+  }).getResponseCode();
+}
+
+// texts の1つ1つを別々の吹き出しで送ります（LINE の決まりで1回5つまで。6つ目以降は続けて送ります）
+function safeReply(ev, texts) {
+  const messages = texts.map(function (t) { return { type: 'text', text: String(t).slice(0, 5000) }; });
+  const chunks = [];
+  for (let i = 0; i < messages.length; i += 5) chunks.push(messages.slice(i, i + 5));
+  const userId = ev.source && ev.source.userId;
+  chunks.forEach(function (chunk, i) {
+    const ok = i === 0 && lineApi('reply', { replyToken: ev.replyToken, messages: chunk }) === 200;
+    // 2回目以降、または返信期限切れのときはプッシュで送る
+    if (!ok && userId) lineApi('push', { to: userId, messages: chunk });
   });
-  // 読み取りに時間がかかり返信期限が切れた場合はプッシュで送る
-  if (res.getResponseCode() !== 200 && ev.source && ev.source.userId) {
-    UrlFetchApp.fetch('https://api.line.me/v2/bot/message/push', {
-      method: 'post',
-      contentType: 'application/json',
-      headers: { Authorization: 'Bearer ' + prop('LINE_CHANNEL_ACCESS_TOKEN') },
-      payload: JSON.stringify({ to: ev.source.userId, messages: messages }),
-      muteHttpExceptions: true,
-    });
-  }
 }
 
 // ===== Gemini で写真を読み取る =====
@@ -129,30 +131,36 @@ function yen(n) {
   return '¥' + Number(n || 0).toLocaleString('ja-JP');
 }
 
-function buildText(data) {
-  const rows = data.rows || [];
-  if (rows.length === 0) return '伝票が読み取れませんでした。画面全体が写るように撮り直してください。';
+function sum(rows, key) {
+  return rows.reduce(function (s, r) { return s + Number(r[key] || 0); }, 0);
+}
+
+function slipLines(r, withStaff) {
+  return [
+    r.name + ' 様' + (withStaff && r.staff ? '（係: ' + r.staff + '）' : ''),
+    '大計 ' + yen(r.daikei),
+    '小計 ' + yen(r.shokei),
+    '',
+  ];
+}
+
+// 返り値: [店用の報告, 女性Aの報告, 女性Bの報告, ...]
+function buildMessages(data) {
+  const rows = (data.rows || []).map(function (r) {
+    r.staff = String(r.staff || '').trim();
+    return r;
+  });
+  if (rows.length === 0) return ['伝票が読み取れませんでした。画面全体が写るように撮り直してください。'];
 
   const date = String(rows[0].date || '').replace(/^\d{2}\//, ''); // "26/11/30" → "11/30"
-  const lines = [];
-  lines.push('【' + (date ? date + ' ' : '') + '会計】');
-  lines.push('');
+  const day = date ? date + ' ' : '';
 
-  rows.forEach(function (r) {
-    lines.push(r.name + ' 様' + (SHOW_STAFF && r.staff ? '（係: ' + r.staff + '）' : ''));
-    lines.push('大計 ' + yen(r.daikei));
-    lines.push('小計 ' + yen(r.shokei));
-    lines.push('');
-  });
-
-  const sumDaikei = rows.reduce(function (s, r) { return s + Number(r.daikei || 0); }, 0);
-  const sumShokei = rows.reduce(function (s, r) { return s + Number(r.shokei || 0); }, 0);
-
-  if (SHOW_TOTAL) {
-    lines.push('合計（' + rows.length + '件）');
-    lines.push('大計 ' + yen(sumDaikei));
-    lines.push('小計 ' + yen(sumShokei));
-  }
+  // --- 店用（全伝票） ---
+  const store = ['【' + day + '店 会計報告】', ''];
+  rows.forEach(function (r) { store.push.apply(store, slipLines(r, true)); });
+  const sumDaikei = sum(rows, 'daikei');
+  const sumShokei = sum(rows, 'shokei');
+  store.push('合計（' + rows.length + '件）', '大計 ' + yen(sumDaikei), '小計 ' + yen(sumShokei));
 
   // 画面の合計行と照合して、読み違いがあれば知らせる
   const warn = [];
@@ -162,21 +170,41 @@ function buildText(data) {
   if (data.total_shokei != null && Number(data.total_shokei) !== sumShokei) {
     warn.push('小計の合計が画面（' + yen(data.total_shokei) + '）と一致しません');
   }
-  if (warn.length) {
-    lines.push('');
-    lines.push('⚠ ' + warn.join('\n⚠ '));
-    lines.push('数字を確認してください。');
-  }
-  return lines.join('\n').trim();
+  if (warn.length) store.push('', '⚠ ' + warn.join('\n⚠ '), '数字を確認してください。');
+
+  const messages = [store.join('\n').trim()];
+  if (!SEND_STAFF_REPORTS) return messages;
+
+  // --- 女性ごと（係1でまとめる。店の伝票は除く） ---
+  const order = [];
+  const groups = {};
+  rows.forEach(function (r) {
+    if (STORE_STAFF.indexOf(r.staff) >= 0) return;
+    if (!groups[r.staff]) { groups[r.staff] = []; order.push(r.staff); }
+    groups[r.staff].push(r);
+  });
+  order.forEach(function (staff) {
+    const g = groups[staff];
+    const lines = ['【' + day + staff + 'さん 成績報告】', ''];
+    g.forEach(function (r) { lines.push.apply(lines, slipLines(r, false)); });
+    if (g.length > 1) {
+      lines.push('合計（' + g.length + '件）', '大計 ' + yen(sum(g, 'daikei')), '小計 ' + yen(sum(g, 'shokei')));
+    }
+    if (g.length > 1) lines.push('');
+    lines.push('お疲れさまでした。');
+    messages.push(lines.join('\n').trim());
+  });
+  return messages;
 }
 
 // ===== 動作確認用（エディタから実行できます） =====
-function testBuildText() {
-  console.log(buildText({
+function testBuildMessages() {
+  buildMessages({
     rows: [
       { slip: 827, name: '國府喜久夫', staff: 'ゆうな', shokei: 81000, daikei: 234520, date: '26/11/30' },
+      { slip: 829, name: '奥村', staff: '店', shokei: 59000, daikei: 84370, date: '26/11/30' },
       { slip: 831, name: 'かず', staff: 'ゆみか', shokei: 85000, daikei: 195910, date: '26/11/30' },
     ],
-    total_shokei: 166000, total_daikei: 430430,
-  }));
+    total_shokei: 225000, total_daikei: 514800,
+  }).forEach(function (m) { console.log(m); });
 }
