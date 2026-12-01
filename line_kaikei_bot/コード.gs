@@ -2,7 +2,7 @@
  * 会計写真 → LINE用文章 変換ボット（Google Apps Script）
  *
  * LINE公式アカウントに「会計表示（伝票一覧）」画面の写真を送ると、
- * 店用の報告（全伝票）と、女性ごとの報告（係1ごと）に分けて返信します。
+ * 店用の報告（全伝票）と、女性ごとの報告（係1ごと）に分けて、女性はあいうえお順で返信します。
  *
  * スクリプト プロパティに次の2つを設定してください（設定手順は README を参照）:
  *   LINE_CHANNEL_ACCESS_TOKEN  … LINE Developers のチャネルアクセストークン（長期）
@@ -86,6 +86,7 @@ const PROMPT = [
   '- slip: 伝票No.（数値）',
   '- name: 会員名（お客様名）',
   '- staff: 係1',
+  '- staff_kana: 係1の名前の読み（ひらがな。漢字の名前も読みにする。例: 暁→あかつき、店→みせ）',
   '- shokei: 「小計1」列の金額（数値、カンマなし）',
   '- daikei: 「お会計金額（立替含む）」列の金額（数値、カンマなし）',
   '- date: 伝票日付（例 "26/11/30"）',
@@ -144,7 +145,34 @@ function slipLines(r, withStaff) {
   ];
 }
 
-// 返り値: [店用の報告, 女性Aの報告, 女性Bの報告, ...]
+// 読みがなを比べやすい形にする（カタカナ→ひらがな）
+function kanaKey(r) {
+  const k = String(r.staff_kana || r.staff || '');
+  return k.replace(/[\u30a1-\u30f6]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0x60); });
+}
+
+// 係1ごとにまとめ、あいうえお順に並べる。係が「店」の伝票は最後
+function groupByStaff(rows) {
+  const groups = {};
+  const list = [];
+  rows.forEach(function (r) {
+    const isStore = STORE_STAFF.indexOf(r.staff) >= 0;
+    const key = isStore ? '\uffff店' : r.staff;
+    if (!groups[key]) {
+      groups[key] = { staff: isStore ? '店' : r.staff, kana: isStore ? '\uffff' : kanaKey(r), isStore: isStore, rows: [] };
+      list.push(groups[key]);
+    }
+    groups[key].rows.push(r);
+  });
+  list.sort(function (a, b) { return a.kana < b.kana ? -1 : a.kana > b.kana ? 1 : 0; });
+  return list;
+}
+
+function totalLines(label, g) {
+  return [label + '（' + g.length + '件）', '大計 ' + yen(sum(g, 'daikei')), '小計 ' + yen(sum(g, 'shokei'))];
+}
+
+// 返り値: [店用の報告, 女性Aの報告, 女性Bの報告, ...]（女性はあいうえお順）
 function buildMessages(data) {
   const rows = (data.rows || []).map(function (r) {
     r.staff = String(r.staff || '').trim();
@@ -154,13 +182,19 @@ function buildMessages(data) {
 
   const date = String(rows[0].date || '').replace(/^\d{2}\//, ''); // "26/11/30" → "11/30"
   const day = date ? date + ' ' : '';
+  const groups = groupByStaff(rows);
 
-  // --- 店用（全伝票） ---
+  // --- 店用（女性ごとにまとめた全伝票） ---
   const store = ['【' + day + '店 会計報告】', ''];
-  rows.forEach(function (r) { store.push.apply(store, slipLines(r, true)); });
+  groups.forEach(function (g) {
+    store.push('■ ' + g.staff);
+    g.rows.forEach(function (r) { store.push.apply(store, slipLines(r, false)); });
+    if (g.rows.length > 1) store.push.apply(store, totalLines(g.staff + ' 計', g.rows).concat(['']));
+  });
   const sumDaikei = sum(rows, 'daikei');
   const sumShokei = sum(rows, 'shokei');
-  store.push('合計（' + rows.length + '件）', '大計 ' + yen(sumDaikei), '小計 ' + yen(sumShokei));
+  store.push('━━━━━━━━');
+  store.push.apply(store, totalLines('総合計', rows));
 
   // 画面の合計行と照合して、読み違いがあれば知らせる
   const warn = [];
@@ -175,22 +209,12 @@ function buildMessages(data) {
   const messages = [store.join('\n').trim()];
   if (!SEND_STAFF_REPORTS) return messages;
 
-  // --- 女性ごと（係1でまとめる。店の伝票は除く） ---
-  const order = [];
-  const groups = {};
-  rows.forEach(function (r) {
-    if (STORE_STAFF.indexOf(r.staff) >= 0) return;
-    if (!groups[r.staff]) { groups[r.staff] = []; order.push(r.staff); }
-    groups[r.staff].push(r);
-  });
-  order.forEach(function (staff) {
-    const g = groups[staff];
-    const lines = ['【' + day + staff + 'さん 成績報告】', ''];
-    g.forEach(function (r) { lines.push.apply(lines, slipLines(r, false)); });
-    if (g.length > 1) {
-      lines.push('合計（' + g.length + '件）', '大計 ' + yen(sum(g, 'daikei')), '小計 ' + yen(sum(g, 'shokei')));
-    }
-    if (g.length > 1) lines.push('');
+  // --- 女性ごと（同じあいうえお順。店の伝票は除く） ---
+  groups.forEach(function (g) {
+    if (g.isStore) return;
+    const lines = ['【' + day + g.staff + 'さん 成績報告】', ''];
+    g.rows.forEach(function (r) { lines.push.apply(lines, slipLines(r, false)); });
+    if (g.rows.length > 1) lines.push.apply(lines, totalLines('合計', g.rows).concat(['']));
     lines.push('お疲れさまでした。');
     messages.push(lines.join('\n').trim());
   });
@@ -201,9 +225,9 @@ function buildMessages(data) {
 function testBuildMessages() {
   buildMessages({
     rows: [
-      { slip: 827, name: '國府喜久夫', staff: 'ゆうな', shokei: 81000, daikei: 234520, date: '26/11/30' },
-      { slip: 829, name: '奥村', staff: '店', shokei: 59000, daikei: 84370, date: '26/11/30' },
-      { slip: 831, name: 'かず', staff: 'ゆみか', shokei: 85000, daikei: 195910, date: '26/11/30' },
+      { slip: 827, name: '國府喜久夫', staff: 'ゆうな', staff_kana: 'ゆうな', shokei: 81000, daikei: 234520, date: '26/11/30' },
+      { slip: 829, name: '奥村', staff: '店', staff_kana: 'みせ', shokei: 59000, daikei: 84370, date: '26/11/30' },
+      { slip: 831, name: 'かず', staff: 'ゆみか', staff_kana: 'ゆみか', shokei: 85000, daikei: 195910, date: '26/11/30' },
     ],
     total_shokei: 225000, total_daikei: 514800,
   }).forEach(function (m) { console.log(m); });
