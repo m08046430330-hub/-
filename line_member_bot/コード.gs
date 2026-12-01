@@ -2,7 +2,7 @@
  * MEMBER LIST 読み取りボット(LINE × Gemini / Google Apps Script)
  *
  * 女性成績報告グループにボットを入れておき、MEMBER LIST の写真を送ると、
- * 氏名・係・口座・同伴・誘客・金額・備考 を読み取って同じグループに返信します。
+ * 氏名・係・口座・同伴・誘客・金額(小計/大計・値引き後)・備考 を読み取って同じグループに返信します。
  * ボットとの1対1トークに写真を送った場合は、登録したグループへ結果を送ります。
  *
  * スクリプト プロパティ(プロジェクトの設定 → スクリプト プロパティ)に登録するもの:
@@ -16,6 +16,9 @@ var GEMINI_MODELS = ['gemini-3-flash-preview', 'gemini-flash-latest', 'gemini-3.
 
 var PROMPT = [
   'この写真は飲食店の手書き「MEMBER LIST」(来店客の記録表)です。',
+  '様式は2種類あります。',
+  '  新様式: 列が「小計/大計」「備考/値引き後」',
+  '  旧様式: 列が「金額」「備考」',
   '記入されている行だけを上から順に読み取り、次のJSONだけを返してください。',
   '',
   '{',
@@ -27,8 +30,10 @@ var PROMPT = [
   '      "staff": "係・口座欄",',
   '      "douhan": "同伴欄。○なら「○」、空欄なら空文字",',
   '      "yuukyaku": "誘客欄。空欄なら空文字",',
-  '      "amount": 金額欄の数字(円、整数。カンマや¥は除く。空欄ならnull),',
-  '      "note": "備考欄。空欄なら空文字"',
+  '      "subtotal": 「小計/大計」欄に金額が2つ書かれている場合の小計(整数)。1つだけならnull,',
+  '      "amount": 「小計/大計」欄の大計(金額が1つだけならその金額)、旧様式なら「金額」欄。円の整数でカンマや¥は除く。空欄ならnull,',
+  '      "discounted": 「備考/値引き後」欄に書かれた値引き後の金額(整数)。無ければnull,',
+  '      "note": "備考欄の文字(値引き後の金額は除く)。空欄なら空文字"',
   '    }',
   '  ],',
   '  "handwritten_total": 赤字などで手書きされた日計の数字(整数。無ければnull)',
@@ -37,7 +42,8 @@ var PROMPT = [
   '注意:',
   '- 氏名が空欄の行は含めない。',
   '- 印刷された薄い文字や透けて見える裏の文字は無視する。',
-  '- 読みにくい文字は最も可能性の高い読みを入れる。'
+  '- 読みにくい文字は最も可能性の高い読みを入れる。',
+  '- 氏名は姓と名の間だけ半角スペース1つにし、1語の名前(例: かず)の文字間に空白を入れない。'
 ].join('\n');
 
 function doPost(e) {
@@ -108,15 +114,25 @@ function formatReport(data) {
   var out = ['【CLUB 四十五】' + (data.date || ''), line];
   var total = 0;
 
+  var totalBefore = 0;
   data.rows.forEach(function (r, i) {
     var amt = toInt(r.amount);
-    if (amt !== null) total += amt;
+    var sub = toInt(r.subtotal);
+    var disc = toInt(r.discounted);
+    var fin = disc !== null ? disc : amt;
+    if (fin !== null) total += fin;
+    if (amt !== null) totalBefore += amt;
     if (i > 0) out.push('');
     out.push((CIRCLED.charAt(i) || (i + 1) + '.') + (r.name || '') + ' 様');
     out.push('係：' + (r.staff || dash));
     out.push('同伴：' + (r.douhan || dash));
     out.push('誘客：' + (r.yuukyaku || dash));
-    out.push('金額：' + (amt === null ? dash : yen(amt)));
+    if (sub !== null) out.push('小計：' + yen(sub));
+    if (disc !== null && amt !== null && disc !== amt) {
+      out.push('金額：' + yen(disc) + '(値引き前 ' + yen(amt) + ')');
+    } else {
+      out.push('金額：' + (fin === null ? dash : yen(fin)));
+    }
     out.push('備考：' + (r.note || dash));
   });
 
@@ -124,7 +140,7 @@ function formatReport(data) {
   out.push('合計：' + yen(total));
 
   var hw = toInt(data.handwritten_total);
-  if (hw !== null && hw !== total) {
+  if (hw !== null && hw !== total && hw !== totalBefore) {
     out.push('⚠ 手書きの合計(' + yen(hw) + ')と一致しません。金額を確認してください。');
   }
   return out.join('\n');
