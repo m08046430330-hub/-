@@ -108,39 +108,37 @@ function handleEvent(ev) {
 // ---------- 整形 ----------
 
 function formatReport(data) {
-  var CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳';
-  var dash = '－';
-  var line = '━━━━━━━━━━';
-  var out = ['【CLUB 四十五】' + (data.date || ''), line];
-  var total = 0;
+  var out = ['【CLUB 四十五】' + (data.date || ''), ''];
+  var sumDai = 0, sumSho = 0, sumDisc = 0, hasSho = false, hasDisc = false;
 
-  var totalBefore = 0;
-  data.rows.forEach(function (r, i) {
-    var amt = toInt(r.amount);
-    var sub = toInt(r.subtotal);
-    var disc = toInt(r.discounted);
-    var fin = disc !== null ? disc : amt;
-    if (fin !== null) total += fin;
-    if (amt !== null) totalBefore += amt;
-    if (i > 0) out.push('');
-    out.push((CIRCLED.charAt(i) || (i + 1) + '.') + (r.name || '') + ' 様');
-    out.push('係：' + (r.staff || dash));
-    out.push('同伴：' + (r.douhan || dash));
-    out.push('誘客：' + (r.yuukyaku || dash));
-    if (sub !== null) out.push('小計：' + yen(sub));
-    if (disc !== null && amt !== null && disc !== amt) {
-      out.push('金額：' + yen(disc) + '(値引き前 ' + yen(amt) + ')');
-    } else {
-      out.push('金額：' + (fin === null ? dash : yen(fin)));
-    }
-    out.push('備考：' + (r.note || dash));
+  data.rows.forEach(function (r) {
+    var dai = toInt(r.amount);      // 大計(旧様式は「金額」)
+    var sho = toInt(r.subtotal);    // 小計
+    var disc = toInt(r.discounted); // 値引き後
+    if (dai !== null) sumDai += dai;
+    if (sho !== null) { sumSho += sho; hasSho = true; }
+    if (disc !== null) hasDisc = true;
+    sumDisc += disc !== null ? disc : (dai || 0);
+
+    out.push((r.name || '') + ' 様 (係: ' + (r.staff || '－') + ')');
+    var extra = [];
+    if (r.douhan) extra.push('同伴: ' + r.douhan);
+    if (r.yuukyaku) extra.push('誘客: ' + r.yuukyaku);
+    if (extra.length) out.push(extra.join(' / '));
+    out.push('大計 ' + (dai === null ? '－' : yen(dai)));
+    if (sho !== null) out.push('小計 ' + yen(sho));
+    if (disc !== null) out.push('値引き後 ' + yen(disc));
+    if (r.note) out.push('備考: ' + r.note);
+    out.push('');
   });
 
-  out.push(line);
-  out.push('合計：' + yen(total));
+  out.push('合計 (' + data.rows.length + '件)');
+  out.push('大計 ' + yen(sumDai));
+  if (hasSho) out.push('小計 ' + yen(sumSho));
+  if (hasDisc) out.push('値引き後 ' + yen(sumDisc));
 
   var hw = toInt(data.handwritten_total);
-  if (hw !== null && hw !== total && hw !== totalBefore) {
+  if (hw !== null && hw !== sumDai && hw !== sumSho && hw !== sumDisc) {
     out.push('⚠ 手書きの合計(' + yen(hw) + ')と一致しません。金額を確認してください。');
   }
   return out.join('\n');
