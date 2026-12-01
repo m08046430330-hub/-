@@ -71,7 +71,8 @@ function safeReply(ev, texts) {
   const messages = texts.map(function (t) { return { type: 'text', text: String(t).slice(0, 5000) }; });
   const chunks = [];
   for (let i = 0; i < messages.length; i += 5) chunks.push(messages.slice(i, i + 5));
-  const userId = ev.source && ev.source.userId;
+  const src = ev.source || {};
+  const userId = src.groupId || src.roomId || src.userId; // グループで使ったときはグループに送る
   chunks.forEach(function (chunk, i) {
     const ok = i === 0 && lineApi('reply', { replyToken: ev.replyToken, messages: chunk }) === 200;
     // 2回目以降、または返信期限切れのときはプッシュで送る
