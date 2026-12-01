@@ -25,16 +25,20 @@ LINE公式アカウントに「会計表示（伝票一覧）」画面の写真�
 
 ## 設定手順（初回だけ、20分ほど）
 
-### 1. LINE公式アカウントとチャネルを作る
-1. https://developers.line.biz/console/ に LINE アカウントでログイン
-2. 「プロバイダー作成」→ 名前は何でも可（例: 会計ボット）
-3. 「Messaging API」チャネルを作成（LINE公式アカウントが一緒に作られます）
-4. チャネルの「Messaging API設定」タブで
-   - **チャネルアクセストークン（長期）**の「発行」を押してコピー → 後で使います
-   - QRコードを自分のLINEで読み取って友だち追加
-5. LINE Official Account Manager の「応答設定」で
+### 1. LINE公式アカウントを作り、Messaging API を有効にする
+（2024年9月から、LINE Developers コンソールでは Messaging API チャネルを直接作れなくなりました。先に公式アカウントを作ります）
+
+1. https://entry.line.biz/start/jp/ →「LINE公式アカウントをはじめる」→ 未認証アカウント（無料）を作成
+   - アカウント名は何でも可（例: 会計ボット）。業種は近いものを選べばOK
+2. 作成後に開く LINE Official Account Manager（https://manager.line.biz/）で、右上の **「設定」→ 左メニュー「Messaging API」→「Messaging APIを利用する」**
+   - プロバイダーを聞かれたら「新規作成」で名前を入れる（例: 会計ボット）
+   - プライバシーポリシー等の URL は空欄のままでOK →「OK」
+3. 同じ Manager の **「設定」→「応答設定」** で
    - **応答メッセージ: オフ**（「メッセージありがとうございます」の自動返信を止める）
    - **Webhook: オン**
+4. https://developers.line.biz/console/ を開くと、手順2のプロバイダーの中にチャネルができています。そのチャネルの「Messaging API設定」タブで
+   - 一番下の **チャネルアクセストークン（長期）** の「発行」を押してコピー → 後で使います
+   - 上のほうの QRコードを自分のLINEで読み取って友だち追加
 
 ### 2. Gemini の APIキーを取る
 1. https://aistudio.google.com/apikey を開く
