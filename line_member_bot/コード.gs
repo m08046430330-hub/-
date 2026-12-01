@@ -6,7 +6,7 @@
  * ボットとの1対1トークに写真を送った場合は、登録したグループへ結果を送ります。
  *
  * スクリプト プロパティ(プロジェクトの設定 → スクリプト プロパティ)に登録するもの:
- *   LINE_TOKEN      … LINE のチャネルアクセストークン(長期)
+ *   LINE_TOKEN(または LINE_CHANNEL_ACCESS_TOKEN) … LINE のチャネルアクセストークン(長期)
  *   GEMINI_API_KEY  … Google AI Studio の API キー
  *   TARGET_GROUP_ID … (自動登録)グループで「このグループに送信」と送ると入ります
  */
@@ -194,7 +194,7 @@ function readMemberList(blob) {
 
 function fetchLineImage(messageId) {
   var res = UrlFetchApp.fetch('https://api-data.line.me/v2/bot/message/' + messageId + '/content', {
-    headers: { Authorization: 'Bearer ' + prop().getProperty('LINE_TOKEN') }, muteHttpExceptions: true
+    headers: { Authorization: 'Bearer ' + lineToken() }, muteHttpExceptions: true
   });
   if (res.getResponseCode() !== 200) {
     throw new Error('LINE から写真を取得できません: ' + res.getResponseCode() + ' ' + res.getContentText().slice(0, 200));
@@ -223,9 +223,15 @@ function push(to, text) {
 function lineApi(kind, payload) {
   return UrlFetchApp.fetch('https://api.line.me/v2/bot/message/' + kind, {
     method: 'post', contentType: 'application/json',
-    headers: { Authorization: 'Bearer ' + prop().getProperty('LINE_TOKEN') },
+    headers: { Authorization: 'Bearer ' + lineToken() },
     payload: JSON.stringify(payload), muteHttpExceptions: true
   });
+}
+
+// LINE のトークン。LINE_TOKEN が無ければ LINE_CHANNEL_ACCESS_TOKEN を使います。
+function lineToken() {
+  var p = prop();
+  return p.getProperty('LINE_TOKEN') || p.getProperty('LINE_CHANNEL_ACCESS_TOKEN');
 }
 
 function prop() {
@@ -255,11 +261,11 @@ function 診断() {
   var p = prop();
   var out = [];
   out.push('登録されているプロパティ名: ' + Object.keys(p.getProperties()).join(', '));
-  out.push('LINE_TOKEN: ' + (p.getProperty('LINE_TOKEN') ? '設定済み' : '★未設定'));
+  out.push('LINEトークン: ' + (lineToken() ? '設定済み' : '★未設定'));
   out.push('GEMINI_API_KEY: ' + (p.getProperty('GEMINI_API_KEY') ? '設定済み' : '★未設定'));
 
   var line = UrlFetchApp.fetch('https://api.line.me/v2/bot/info', {
-    headers: { Authorization: 'Bearer ' + p.getProperty('LINE_TOKEN') }, muteHttpExceptions: true });
+    headers: { Authorization: 'Bearer ' + lineToken() }, muteHttpExceptions: true });
   out.push('LINE接続: ' + line.getResponseCode() + ' ' + line.getContentText().slice(0, 150));
 
   GEMINI_MODELS.forEach(function (m) {
