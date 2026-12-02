@@ -12,7 +12,10 @@
  */
 
 // 上から順に試し、混雑などで失敗したら次のモデルを使います。
-var GEMINI_MODELS = ['gemini-3-flash-preview', 'gemini-flash-latest', 'gemini-3.5-flash'];
+var GEMINI_MODELS = ['gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite'];
+
+// Apps Script は1回6分で強制終了されるため、読み取りに使う時間の上限(ミリ秒)
+var TIME_LIMIT_MS = 4 * 60 * 1000;
 
 // 係・口座欄に書かれる名前の候補(読み間違いを減らすため)。女性が増えたらここに追加してください。
 // スクリプト プロパティ STAFF_NAMES に「ゆうな,あきら,…」と登録すると、そちらが優先されます。
@@ -59,7 +62,11 @@ function doPost(e) {
     } catch (err) {
       console.error(err && err.stack || err);
       logRow('エラー', err && err.stack || err);
-      try { send(ev, '⚠ 読み取り中にエラーが起きました。もう一度写真を送ってください。'); } catch (_) {}
+      var busy = String(err && err.message || err).indexOf('GEMINI_BUSY') === 0;
+      try {
+        send(ev, busy ? '⚠ 読み取りAIが混雑していて読み取れませんでした。数分おいてから写真を送り直してください。'
+                      : '⚠ 読み取り中にエラーが起きました。もう一度写真を送ってください。');
+      } catch (_) {}
     }
   });
   return ContentService.createTextOutput('OK');
@@ -199,25 +206,37 @@ function readMemberList(blob) {
   };
 
   var lastErr = '';
-  for (var attempt = 0; attempt < 2; attempt++) {
+  var start = Date.now();
+  for (var attempt = 0; attempt < 3; attempt++) {
     for (var i = 0; i < GEMINI_MODELS.length; i++) {
-      var res = UrlFetchApp.fetch(
-        'https://generativelanguage.googleapis.com/v1beta/models/' + GEMINI_MODELS[i] + ':generateContent',
-        { method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': key },
-          payload: JSON.stringify(payload), muteHttpExceptions: true });
+      if (Date.now() - start > TIME_LIMIT_MS) break;
+      var t0 = Date.now();
+      var res;
+      try {
+        res = UrlFetchApp.fetch(
+          'https://generativelanguage.googleapis.com/v1beta/models/' + GEMINI_MODELS[i] + ':generateContent',
+          { method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': key },
+            payload: JSON.stringify(payload), muteHttpExceptions: true });
+      } catch (e) {
+        lastErr = GEMINI_MODELS[i] + ': ' + e;
+        logRow('Gemini失敗', lastErr);
+        continue;
+      }
       if (res.getResponseCode() === 200) {
         var parts = JSON.parse(res.getContentText()).candidates[0].content.parts;
         var txt = parts[parts.length - 1].text.replace(/^```(json)?|```$/g, '').trim();
         var data = JSON.parse(txt);
         if (Array.isArray(data)) data = data[0] || {};   // まれに [ {...} ] の形で返るため
+        data._model = GEMINI_MODELS[i] + ' ' + Math.round((Date.now() - t0) / 1000) + '秒';
         return data;
       }
-      lastErr = GEMINI_MODELS[i] + ': ' + res.getResponseCode() + ' ' + res.getContentText().slice(0, 200);
-      console.warn(lastErr);
+      lastErr = GEMINI_MODELS[i] + ': ' + res.getResponseCode() + ' ' + res.getContentText().slice(0, 150);
+      logRow('Gemini失敗', lastErr + ' (' + Math.round((Date.now() - t0) / 1000) + '秒)');
     }
+    if (Date.now() - start > TIME_LIMIT_MS) break;
     Utilities.sleep(5000);
   }
-  throw new Error('Gemini に接続できませんでした: ' + lastErr);
+  throw new Error('GEMINI_BUSY ' + lastErr);
 }
 
 // ---------- LINE ----------
