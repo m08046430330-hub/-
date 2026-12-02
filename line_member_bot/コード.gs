@@ -208,7 +208,9 @@ function readMemberList(blob) {
       if (res.getResponseCode() === 200) {
         var parts = JSON.parse(res.getContentText()).candidates[0].content.parts;
         var txt = parts[parts.length - 1].text.replace(/^```(json)?|```$/g, '').trim();
-        return JSON.parse(txt);
+        var data = JSON.parse(txt);
+        if (Array.isArray(data)) data = data[0] || {};   // まれに [ {...} ] の形で返るため
+        return data;
       }
       lastErr = GEMINI_MODELS[i] + ': ' + res.getResponseCode() + ' ' + res.getContentText().slice(0, 200);
       console.warn(lastErr);
