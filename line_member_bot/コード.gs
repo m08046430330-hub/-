@@ -14,6 +14,10 @@
 // 上から順に試し、混雑などで失敗したら次のモデルを使います。
 var GEMINI_MODELS = ['gemini-3-flash-preview', 'gemini-flash-latest', 'gemini-3.5-flash'];
 
+// 係・口座欄に書かれる名前の候補(読み間違いを減らすため)。女性が増えたらここに追加してください。
+// スクリプト プロパティ STAFF_NAMES に「ゆうな,あきら,…」と登録すると、そちらが優先されます。
+var STAFF_NAMES = ['ゆうな', 'あきら', 'あんり', 'ゆみか', '店'];
+
 var PROMPT = [
   'この写真は飲食店の手書き「MEMBER LIST」(来店客の記録表)です。',
   '様式は2種類あります。',
@@ -35,13 +39,13 @@ var PROMPT = [
   '      "discounted": 「備考/値引き後」欄に書かれた値引き後の金額(整数)。無ければnull,',
   '      "note": "備考欄の文字(値引き後の金額は除く)。空欄なら空文字"',
   '    }',
-  '  ],',
-  '  "handwritten_total": 赤字などで手書きされた日計の数字(整数。無ければnull)',
+  '  ]',
   '}',
   '',
   '注意:',
   '- 氏名が空欄の行は含めない。',
   '- 印刷された薄い文字や透けて見える裏の文字は無視する。',
+  '- 表の上に赤ペンなどで大きく書かれた数字(日計・累計など、複数の行や列にまたがる文字)は無視し、どの行の値にも入れない。',
   '- 読みにくい文字は最も可能性の高い読みを入れる。',
   '- 氏名は姓と名の間だけ半角スペース1つにし、1語の名前(例: かず)の文字間に空白を入れない。'
 ].join('\n');
@@ -113,16 +117,18 @@ function handleEvent(ev) {
 
 function formatReport(data) {
   var out = ['【CLUB 四十五】' + (data.date || ''), ''];
-  var sumDai = 0, sumSho = 0, sumDisc = 0, hasSho = false, hasDisc = false;
+  var all = newSum();
+  var byStaff = {};   // 女性(係)ごとの合計
+  var order = [];
 
   data.rows.forEach(function (r) {
     var dai = toInt(r.amount);      // 大計(旧様式は「金額」)
     var sho = toInt(r.subtotal);    // 小計
     var disc = toInt(r.discounted); // 値引き後
-    if (dai !== null) sumDai += dai;
-    if (sho !== null) { sumSho += sho; hasSho = true; }
-    if (disc !== null) hasDisc = true;
-    sumDisc += disc !== null ? disc : (dai || 0);
+    var staff = r.staff || '(係なし)';
+    if (!byStaff[staff]) { byStaff[staff] = newSum(); order.push(staff); }
+    addSum(all, dai, sho, disc);
+    addSum(byStaff[staff], dai, sho, disc);
 
     out.push((r.name || '') + ' 様 (係: ' + (r.staff || '－') + ')');
     var extra = [];
@@ -136,16 +142,34 @@ function formatReport(data) {
     out.push('');
   });
 
-  out.push('合計 (' + data.rows.length + '件)');
-  out.push('大計 ' + yen(sumDai));
-  if (hasSho) out.push('小計 ' + yen(sumSho));
-  if (hasDisc) out.push('値引き後 ' + yen(sumDisc));
+  out.push('━━ 女性別合計 ━━');
+  order.forEach(function (staff) {
+    out.push(staff + ' (' + byStaff[staff].count + '件)');
+    pushSum(out, byStaff[staff]);
+    out.push('');
+  });
 
-  var hw = toInt(data.handwritten_total);
-  if (hw !== null && hw !== sumDai && hw !== sumSho && hw !== sumDisc) {
-    out.push('⚠ 手書きの合計(' + yen(hw) + ')と一致しません。金額を確認してください。');
-  }
+  out.push('━━ 総合計 (' + all.count + '件) ━━');
+  pushSum(out, all);
   return out.join('\n');
+}
+
+function newSum() {
+  return { count: 0, dai: 0, sho: 0, disc: 0, hasSho: false, hasDisc: false };
+}
+
+function addSum(t, dai, sho, disc) {
+  t.count++;
+  if (dai !== null) t.dai += dai;
+  if (sho !== null) { t.sho += sho; t.hasSho = true; }
+  if (disc !== null) t.hasDisc = true;
+  t.disc += disc !== null ? disc : (dai || 0);
+}
+
+function pushSum(out, t) {
+  out.push('大計 ' + yen(t.dai));
+  if (t.hasSho) out.push('小計 ' + yen(t.sho));
+  if (t.hasDisc) out.push('値引き後 ' + yen(t.disc));
 }
 
 function toInt(v) {
@@ -162,9 +186,13 @@ function yen(n) {
 
 function readMemberList(blob) {
   var key = prop().getProperty('GEMINI_API_KEY');
+  var names = prop().getProperty('STAFF_NAMES');
+  names = names ? names.split(/[,、\s]+/).filter(String) : STAFF_NAMES;
+  var prompt = PROMPT + '\n- 係・口座欄と誘客欄の名前は、次の候補のどれかであることが多い。字形が近ければ候補の表記に合わせる(候補に無い名前ならそのまま書く): '
+    + names.join('、');
   var payload = {
     contents: [{ parts: [
-      { text: PROMPT },
+      { text: prompt },
       { inline_data: { mime_type: blob.getContentType() || 'image/jpeg', data: Utilities.base64Encode(blob.getBytes()) } }
     ] }],
     generationConfig: { responseMimeType: 'application/json', temperature: 0, thinkingConfig: { thinkingLevel: 'low' } }
