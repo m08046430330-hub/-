@@ -114,7 +114,12 @@ function handleEvent(ev) {
   saveRecords(day, data.rows);
 
   // 1通目: 全体の報告、2通目以降: 女性ごとのLINE文(そのまま転送できる形)
-  var texts = [formatReport(data)].concat(formatStaffMessages(day, data.rows));
+  // 女性向けの文は1人1通。吹き出しを長押し→コピーで、手直しせずそのまま女性に送れる形にする。
+  var staffMsgs = formatStaffMessages(day, data.rows);
+  var guide = ['📋 女性への報告(' + (staffMsgs.length ? '2通目から。長押し→コピーでそのまま送れます' : '該当なし') + ')'];
+  staffMsgs.forEach(function (m, i) { guide.push((i + 2) + '通目 → ' + m.staff); });
+  var texts = [guide.join('\n') + '\n\n' + formatReport(data)]
+    .concat(staffMsgs.map(function (m) { return m.text; }));
   var target = prop().getProperty('TARGET_GROUP_ID');
 
   if (!inGroup && target) {
@@ -214,7 +219,7 @@ function formatStaffMessages(day, rows) {
     out.push(month + '月');
     out.push('小計     ' + yen(m.sho));
     out.push('総売上  ' + yen(m.sales));
-    return out.join('\n');
+    return { staff: staff, text: out.join('\n') };
   });
 }
 
