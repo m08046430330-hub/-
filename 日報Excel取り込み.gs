@@ -104,6 +104,8 @@ function importLatestExcel(force) {
   sheet.getRange(1, 1, all.length, header.length).setValues(all);
 
   props.setProperty('lastImported', stamp);
+  // 最終更新日時を「列の設定」シートのJ1に記録（各シートはここを表示する）
+  SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName('列の設定').getRange('J1').setValue(new Date());
   SpreadsheetApp.flush();
   ensureMonthSheets();
   return '取り込みました：' + newRows.length + '行（合計 ' + rows.length + '行）';
