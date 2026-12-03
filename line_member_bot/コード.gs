@@ -19,7 +19,7 @@ var TIME_LIMIT_MS = 4 * 60 * 1000;
 
 // 係・口座欄に書かれる名前の候補(読み間違いを減らすため)。女性が増えたらここに追加してください。
 // スクリプト プロパティ STAFF_NAMES に「ゆうな,あきら,…」と登録すると、そちらが優先されます。
-var STAFF_NAMES = ['ゆうな', 'あきら', 'あんり', 'ゆみか', '店'];
+var STAFF_NAMES = ['ゆうな', 'あきら', 'あんり', 'ゆみか', 'はるか', 'ありす', '店'];
 
 var PROMPT = [
   'この写真は飲食店の手書き「MEMBER LIST」(来店客の記録表)です。',
@@ -31,6 +31,7 @@ var PROMPT = [
   '{',
   '  "is_member_list": MEMBER LIST の写真なら true、それ以外の写真なら false,',
   '  "date": "表の右上の日付(例: 11/30(月))。読めなければ空文字",',
+  '  "date_iso": "同じ日付を YYYY-MM-DD 形式で(年が書かれていなければ空文字でよい)",',
   '  "rows": [',
   '    {',
   '      "name": "氏名欄(「様」は付けない)",',
@@ -109,14 +110,18 @@ function handleEvent(ev) {
   }
 
   logRow('読み取り', JSON.stringify(data));
-  var text = formatReport(data);
+  var day = businessDate(data);
+  saveRecords(day, data.rows);
+
+  // 1通目: 全体の報告、2通目以降: 女性ごとのLINE文(そのまま転送できる形)
+  var texts = [formatReport(data)].concat(formatStaffMessages(day, data.rows));
   var target = prop().getProperty('TARGET_GROUP_ID');
 
   if (!inGroup && target) {
-    push(target, text);
-    reply(ev.replyToken, '✅ 女性成績報告に送信しました。\n\n' + text);
+    pushMany(target, texts);
+    reply(ev.replyToken, '✅ 女性成績報告に送信しました。');
   } else {
-    send(ev, text);
+    sendMany(ev, texts);
   }
 }
 
@@ -177,6 +182,126 @@ function pushSum(out, t) {
   out.push('大計 ' + yen(t.dai));
   if (t.hasSho) out.push('小計 ' + yen(t.sho));
   if (t.hasDisc) out.push('値引き後 ' + yen(t.disc));
+}
+
+// ---------- 女性ごとのLINE文と月の合計 ----------
+
+// 女性ごとの文面を作る。月の合計は「売上記録」シートから計算する。
+function formatStaffMessages(day, rows) {
+  var md = Number(day.slice(5, 7)) + '/' + Number(day.slice(8, 10));
+  var month = Number(day.slice(5, 7));
+  var monthSum = monthlyTotals(day);
+  var order = [], byStaff = {};
+  rows.forEach(function (r) {
+    var staff = (r.staff || '').trim();
+    if (!staff || staff === '店') return;
+    if (!byStaff[staff]) { byStaff[staff] = []; order.push(staff); }
+    byStaff[staff].push(r);
+  });
+
+  return order.map(function (staff) {
+    var out = [md, ''];
+    byStaff[staff].forEach(function (r) {
+      var dai = toInt(r.amount), sho = toInt(r.subtotal), disc = toInt(r.discounted);
+      out.push('・' + String(r.name || '').replace(/\s+/g, '') + '様');
+      out.push('大計  ' + (dai === null ? '－' : yen(dai)));
+      if (sho !== null) out.push('小計  ' + yen(sho));
+      if (disc !== null) out.push('値引き後  ' + yen(disc));
+      out.push('');
+    });
+    var m = monthSum[staff] || { sho: 0, sales: 0 };
+    out.push('');
+    out.push(month + '月');
+    out.push('小計     ' + yen(m.sho));
+    out.push('総売上  ' + yen(m.sales));
+    return out.join('\n');
+  });
+}
+
+// 営業日(YYYY-MM-DD)。表の日付が読めなければ、朝6時までは前日扱いの今日。
+function businessDate(data) {
+  var now = new Date();
+  var today = Utilities.formatDate(new Date(now.getTime() - 6 * 3600 * 1000), 'Asia/Tokyo', 'yyyy-MM-dd');
+  var iso = String(data.date_iso || '');
+  var m = iso.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  var y, mo, d;
+  if (m) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+  else {
+    var t = String(data.date || '');
+    var a = t.match(/(\d{4})\s*年/);
+    var b = t.match(/(\d{1,2})\s*[月\/]\s*(\d{1,2})/);
+    if (!b) return today;
+    mo = +b[1]; d = +b[2];
+    y = a ? +a[1] : +today.slice(0, 4);
+    if (!a && mo > +today.slice(5, 7) + 1) y -= 1;   // 1月に12月の表を送った場合など
+  }
+  return y + '-' + ('0' + mo).slice(-2) + '-' + ('0' + d).slice(-2);
+}
+
+var RECORD_HEADER = ['日付', '氏名', '係', '小計', '大計', '値引き後', '同伴', '誘客', '備考', '登録日時'];
+
+function recordSheet() {
+  var ss = logSpreadsheet();
+  var sh = ss.getSheetByName('売上記録');
+  if (!sh) {
+    sh = ss.insertSheet('売上記録', ss.getSheets().length);
+    sh.appendRow(RECORD_HEADER);
+  }
+  return sh;
+}
+
+function cellDate(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, 'Asia/Tokyo', 'yyyy-MM-dd');
+  return String(v).replace(/^'/, '');
+}
+
+// 同じ日付の記録は置き換える(写真を送り直しても二重に数えない)
+function saveRecords(day, rows) {
+  var sh = recordSheet();
+  var values = sh.getDataRange().getValues();
+  var keep = values.slice(1).filter(function (r) { return cellDate(r[0]) !== day; });
+  var stamp = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm');
+  rows.forEach(function (r) {
+    keep.push(["'" + day, r.name || '', (r.staff || '').trim(), toInt(r.subtotal), toInt(r.amount),
+      toInt(r.discounted), r.douhan || '', r.yuukyaku || '', r.note || '', stamp]);
+  });
+  keep.sort(function (x, y) { return cellDate(x[0]) < cellDate(y[0]) ? -1 : cellDate(x[0]) > cellDate(y[0]) ? 1 : 0; });
+  sh.clearContents();
+  sh.getRange(1, 1, 1, RECORD_HEADER.length).setValues([RECORD_HEADER]);
+  if (keep.length) sh.getRange(2, 1, keep.length, RECORD_HEADER.length).setValues(keep);
+}
+
+// その月の1日〜day までの、女性ごとの 小計 と 総売上(値引き後があればそれ、なければ大計)
+function monthlyTotals(day) {
+  var ym = day.slice(0, 7);
+  var res = {};
+  recordSheet().getDataRange().getValues().slice(1).forEach(function (r) {
+    var d = cellDate(r[0]);
+    if (d.slice(0, 7) !== ym || d > day) return;
+    var staff = String(r[2] || '');
+    if (!res[staff]) res[staff] = { sho: 0, sales: 0 };
+    var sho = toInt(r[3]), dai = toInt(r[4]), disc = toInt(r[5]);
+    res[staff].sho += sho || 0;
+    res[staff].sales += disc !== null ? disc : (dai || 0);
+  });
+  return res;
+}
+
+// ログに残っている過去の読み取り結果から「売上記録」を作り直す(最初に1回エディタで実行)
+function ログから売上記録を作る() {
+  var sh = logSpreadsheet().getSheets()[0];
+  var n = 0;
+  sh.getDataRange().getValues().forEach(function (r) {
+    if (r[1] !== '読み取り') return;
+    try {
+      var data = JSON.parse(r[2]);
+      if (Array.isArray(data)) data = data[0];
+      if (!data || !data.rows || !data.rows.length) return;
+      saveRecords(businessDate(data), data.rows);
+      n++;
+    } catch (e) { console.warn(e); }
+  });
+  console.log(n + '件の読み取り結果を売上記録に入れました。');
 }
 
 function toInt(v) {
@@ -258,6 +383,30 @@ function send(ev, text) {
   push(s.groupId || s.roomId || s.userId, text);
 }
 
+// 複数の文をまとめて送る。返信は1回5通まで、残りはプッシュで送る。
+function sendMany(ev, texts) {
+  var s = ev.source || {};
+  var to = s.groupId || s.roomId || s.userId;
+  var first = texts.slice(0, 5), rest = texts.slice(5);
+  var res = lineApi('reply', { replyToken: ev.replyToken, messages: toMessages(first) });
+  if (res.getResponseCode() !== 200) {
+    logRow('返信失敗', res.getResponseCode() + ' ' + res.getContentText().slice(0, 300));
+    rest = texts;
+  }
+  if (rest.length) pushMany(to, rest);
+}
+
+function pushMany(to, texts) {
+  for (var i = 0; i < texts.length; i += 5) {
+    var res = lineApi('push', { to: to, messages: toMessages(texts.slice(i, i + 5)) });
+    if (res.getResponseCode() !== 200) throw new Error('LINE push 失敗: ' + res.getContentText());
+  }
+}
+
+function toMessages(texts) {
+  return texts.map(function (t) { return { type: 'text', text: t.slice(0, 5000) }; });
+}
+
 function reply(replyToken, text) {
   var res = lineApi('reply', { replyToken: replyToken, messages: [{ type: 'text', text: text }] });
   if (res.getResponseCode() !== 200) logRow('返信失敗', res.getResponseCode() + ' ' + res.getContentText().slice(0, 300));
@@ -290,16 +439,20 @@ function prop() {
 // ---------- 記録・動作確認用 ----------
 
 // 処理の記録をスプレッドシート「女性成績報告LINE_ログ」に残します(初回に自動作成)。
+function logSpreadsheet() {
+  var p = prop();
+  var id = p.getProperty('LOG_SHEET_ID');
+  var ss = id ? SpreadsheetApp.openById(id) : null;
+  if (!ss) {
+    ss = SpreadsheetApp.create('女性成績報告LINE_ログ');
+    p.setProperty('LOG_SHEET_ID', ss.getId());
+  }
+  return ss;
+}
+
 function logRow(kind, msg) {
   try {
-    var p = prop();
-    var id = p.getProperty('LOG_SHEET_ID');
-    var ss = id ? SpreadsheetApp.openById(id) : null;
-    if (!ss) {
-      ss = SpreadsheetApp.create('女性成績報告LINE_ログ');
-      p.setProperty('LOG_SHEET_ID', ss.getId());
-    }
-    ss.getSheets()[0].appendRow([new Date(), kind, String(msg).slice(0, 4000)]);
+    logSpreadsheet().getSheets()[0].appendRow([new Date(), kind, String(msg).slice(0, 4000)]);
   } catch (e) {
     console.error('ログ書き込み失敗: ' + e);
   }
