@@ -217,8 +217,8 @@ function formatStaffMessages(day, rows) {
     var m = monthSum[staff] || { sho: 0, sales: 0 };
     out.push('');
     out.push(month + '月');
-    out.push('小計     ' + yen(m.sho));
     out.push('総売上  ' + yen(m.sales));
+    out.push('小計     ' + yen(m.sho));
     return { staff: staff, text: out.join('\n') };
   });
 }
