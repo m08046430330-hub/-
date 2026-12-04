@@ -3,7 +3,7 @@
 // 取り込むたびに過去の分に追加していく（同じ出勤IDの行は新しい内容で上書き）
 
 const SHEET_NAME = 'Excel貼り付け';
-const FILE_NAME = 'コンパニオン支給額.xlsx'; // FileMakerで保存するファイル名
+const FILE_NAME = '女性日報コンパニオン支給額.xlsx'; // FileMakerで保存するファイル名
 const SPREADSHEET_ID = '12PsHkSdtbwos9lioVvxLlhUfyhWp1bPiAK8b73J0IWE'; // コンパニオン支給額
 const KEY_HEADER = '出勤ID'; // 同じ行かどうかを見分ける列
 
